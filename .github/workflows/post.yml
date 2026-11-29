@@ -1,0 +1,57 @@
+name: Cross-post Shorts
+
+on:
+  push:
+    branches: [main]
+    paths: ["schedule.json", "shorts/**", "post.py", ".github/workflows/post.yml"]
+  schedule:
+    - cron: "17 6 * * *"   # daily top-up, so the 10-per-channel Buffer queue keeps refilling
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: crosspost
+  cancel-in-progress: false
+
+jobs:
+  pages:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir site && cp -r shorts site/ && touch site/.nojekyll && echo "The Setup Checklist Shorts media" > site/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+  post:
+    needs: pages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Schedule due Shorts in Buffer
+        env:
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          PAGES_BASE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+        run: |
+          if [ -z "$BUFFER_API_KEY" ]; then echo "BUFFER_API_KEY secret is not set yet"; exit 1; fi
+          sleep 30  # give the Pages CDN a moment
+          python post.py
+      - name: Save progress
+        run: |
+          git config user.name "setupchecklist-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add posted.json 2>/dev/null || true
+          git diff --cached --quiet || (git commit -m "Record scheduled posts" && git push)
