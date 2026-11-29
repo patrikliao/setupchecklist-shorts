@@ -72,12 +72,58 @@ def metadata(service, e):
     return None
 
 
+def find_delete():
+    """Find Buffer's delete-post mutation and its id argument from the schema."""
+    q = """{ __schema { mutationType { fields { name args { name type { name kind
+            ofType { name kind inputFields { name } ofType { name kind inputFields { name } } } inputFields { name } } } } } } }"""
+    fields = gql(q)["__schema"]["mutationType"]["fields"]
+    cands = [f for f in fields if f["name"].lower() in ("deletepost", "deleteposts", "removepost")]
+    if not cands:
+        raise RuntimeError("no delete mutation; available: " + ", ".join(f["name"] for f in fields))
+    f = cands[0]
+    a = f["args"][0]
+    t = a["type"]
+    while t.get("ofType") and t["kind"] in ("NON_NULL", "LIST"):
+        t = t["ofType"]
+    return f["name"], a["name"], t.get("name"), [x["name"] for x in (t.get("inputFields") or [])]
+
+
+def requeue(state):
+    """Delete every post this tool scheduled (still queued), so it can be re-created at new times."""
+    name, arg, tname, ifields = find_delete()
+    print("delete mutation:", name, arg, tname, ifields)
+    for eid, per in list(state.items()):
+        for service, pid in list(per.items()):
+            if pid in ("missed",):
+                continue
+            if ifields:
+                key = "id" if "id" in ifields else ("postId" if "postId" in ifields else ifields[0])
+                var, vtype = {key: pid}, f"{tname}!"
+            else:
+                var, vtype = pid, f"{tname}!"
+            q = f"mutation($v: {vtype}) {{ {name}({arg}: $v) {{ __typename }} }}"
+            try:
+                gql(q, {"v": var})
+                print(f"deleted {eid} {service} {pid}")
+                del per[service]
+            except Exception as ex:
+                print(f"could not delete {eid} {service}: {ex}")
+        if not per:
+            del state[eid]
+
+
 def main():
     sched = json.loads((ROOT / "schedule.json").read_text())
     state_p = ROOT / "posted.json"
     state = json.loads(state_p.read_text()) if state_p.exists() else {}
     now = datetime.now(timezone.utc)
     horizon = now + timedelta(days=LOOKAHEAD_DAYS)
+
+    flag = ROOT / "REQUEUE"
+    if flag.exists() and not DRY:
+        requeue(state)
+        state_p.write_text(json.dumps(state, indent=2) + "\n")
+        flag.unlink()
 
     chans = {} if DRY else channels()
     if not DRY:
