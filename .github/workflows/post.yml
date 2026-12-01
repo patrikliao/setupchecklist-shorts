@@ -53,5 +53,6 @@ jobs:
         run: |
           git config user.name "setupchecklist-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add -A posted.json REQUEUE 2>/dev/null || true
+          git add posted.json
+          git add -A REQUEUE 2>/dev/null || true
           git diff --cached --quiet || (git commit -m "Record scheduled posts" && git push)
